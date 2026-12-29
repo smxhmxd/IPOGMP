@@ -16,6 +16,13 @@
   th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #dfe4ea; white-space: nowrap; }
   th { background: #f1f4f7; }
   .n { text-align: right; }
+  th button { display: inline-flex; gap: 6px; padding: 0; border: 0; border-radius: 2px; background: none; color: inherit; font-weight: inherit; }
+  .n button { flex-direction: row-reverse; }
+  th button::after { content: "⇅"; width: 1em; text-align: center; color: #687686; font-weight: 400; }
+  [aria-sort=ascending] button::after { content: "▲"; color: #1f5fa8; }
+  [aria-sort=descending] button::after { content: "▼"; color: #1f5fa8; }
+  th button:hover { color: #1f5fa8; }
+  button:focus-visible { outline: 2px solid #1f5fa8; outline-offset: 3px; }
   tbody tr:hover { background: #f7f9fb; }
   .error { color: #b3261e; }
 </style>
@@ -29,8 +36,14 @@
 <div class="wrap">
 <table>
   <thead><tr>
-    <th>IPO</th><th class="n">Price (₹)</th><th class="n">GMP (₹)</th><th class="n">GMP %</th>
-    <th class="n">Est. listing (₹)</th><th>Open</th><th>Close</th><th>Listing</th>
+    <th data-key="name"><button type="button">IPO</button></th>
+    <th class="n" data-key="price"><button type="button">Price (₹)</button></th>
+    <th class="n" data-key="gmp"><button type="button">GMP (₹)</button></th>
+    <th class="n" data-key="gmp_percent"><button type="button">GMP %</button></th>
+    <th class="n" data-key="est_listing"><button type="button">Est. listing (₹)</button></th>
+    <th data-key="open"><button type="button">Open</button></th>
+    <th data-key="close"><button type="button">Close</button></th>
+    <th data-key="listing"><button type="button">Listing</button></th>
   </tr></thead>
   <tbody id="rows"></tbody>
 </table>
@@ -39,7 +52,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const COLUMNS = [["name"], ["price", 1], ["gmp", 1], ["gmp_percent", 1], ["est_listing", 1], ["open"], ["close"], ["listing"]];
-let fetched = "";
+const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+let fetched = "", rows = [], sortKey = null, direction = 1;
 
 // The report address needs the current month, year and Indian financial year (IST).
 function apiUrl() {
@@ -90,7 +104,32 @@ function parse(row) {
     name: clean(pick(row, "~ipo_name", "name", "ipo")), price, gmp, gmp_percent: percent,
     est_listing: price && gmp !== null ? price + gmp : null,
     open: clean(pick(row, "open")), close: clean(pick(row, "close")), listing: clean(pick(row, "listing")),
+    // Dates are shown without a year, so sorting uses InvestorGain's full dates.
+    open_date: clean(pick(row, "srt_open")), close_date: clean(pick(row, "srt_close")), listing_date: clean(pick(row, "srt_listing", "str_listing")),
   };
+}
+
+// Rows with no value stay at the bottom in both directions.
+function compare(a, b) {
+  const [x, y] = [a, b].map(row => row[`${sortKey}_date`] ?? row[sortKey] ?? "");
+  if (x === "" || y === "") return (x === "") - (y === "");
+  return direction * (typeof x === "number" ? x - y : collator.compare(x, y));
+}
+
+function draw() {
+  $("rows").replaceChildren(...(sortKey ? [...rows].sort(compare) : rows).map(row => {
+    const tr = document.createElement("tr");
+    for (const [key, numeric] of COLUMNS) {
+      const td = tr.insertCell();
+      td.textContent = row[key] ?? "-";
+      if (numeric) td.className = "n";
+    }
+    return tr;
+  }));
+  for (const th of document.querySelectorAll("th[data-key]")) {
+    if (th.dataset.key === sortKey) th.setAttribute("aria-sort", direction === 1 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+  }
 }
 
 async function refresh() {
@@ -99,17 +138,10 @@ async function refresh() {
   try {
     const res = await fetch(apiUrl(), { cache: "no-store" });
     if (!res.ok) throw new Error(`InvestorGain returned error ${res.status}.`);
-    const rows = findRows(await res.json()).map(parse);
-    if (!rows.length) throw new Error("No rows found. InvestorGain may have changed its API.");
-    $("rows").replaceChildren(...rows.map(row => {
-      const tr = document.createElement("tr");
-      for (const [key, numeric] of COLUMNS) {
-        const td = tr.insertCell();
-        td.textContent = row[key] ?? "-";
-        if (numeric) td.className = "n";
-      }
-      return tr;
-    }));
+    const latest = findRows(await res.json()).map(parse);
+    if (!latest.length) throw new Error("No rows found. InvestorGain may have changed its API.");
+    rows = latest;
+    draw();
     fetched = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "medium" });
     $("status").className = "";
     $("status").textContent = `${rows.length} IPOs. Fetched ${fetched}`;
@@ -122,6 +154,13 @@ async function refresh() {
   $("refresh").textContent = "Refresh";
 }
 
+for (const th of document.querySelectorAll("th[data-key]")) {
+  th.querySelector("button").onclick = () => {
+    direction = th.dataset.key === sortKey ? -direction : 1;
+    sortKey = th.dataset.key;
+    draw();
+  };
+}
 $("refresh").onclick = refresh;
 refresh();
 </script>
