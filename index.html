@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPO GMP</title>
+<style>
+  body { font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: #1d2733; background: #fff; max-width: 960px; margin: 32px auto; padding: 0 16px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; color: #566270; }
+  .bar { display: flex; gap: 8px; margin-bottom: 16px; }
+  button { font: inherit; padding: 7px 16px; border: 1px solid #1f5fa8; border-radius: 5px; background: #1f5fa8; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #dfe4ea; white-space: nowrap; }
+  th { background: #f1f4f7; }
+  .n { text-align: right; }
+  tbody tr:hover { background: #f7f9fb; }
+  .error { color: #b3261e; }
+</style>
+</head>
+<body>
+<h1>IPO Grey Market Premium</h1>
+<p id="status" role="status">Loading…</p>
+<div class="bar">
+  <button id="refresh">Refresh</button>
+</div>
+<div class="wrap">
+<table>
+  <thead><tr>
+    <th>IPO</th><th class="n">Price (₹)</th><th class="n">GMP (₹)</th><th class="n">GMP %</th>
+    <th class="n">Est. listing (₹)</th><th>Open</th><th>Close</th><th>Listing</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+</div>
+<p style="margin-top:16px">Source: InvestorGain. GMP is unofficial. Rupee values may be worked out from the percentage and rounded to ₹0.50.</p>
+<script>
+const $ = id => document.getElementById(id);
+const COLUMNS = [["name"], ["price", 1], ["gmp", 1], ["gmp_percent", 1], ["est_listing", 1], ["open"], ["close"], ["listing"]];
+let fetched = "";
+
+// The report address needs the current month, year and Indian financial year (IST).
+function apiUrl() {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Kolkata", year: "numeric", month: "numeric" }).formatToParts(new Date());
+  const get = type => Number(parts.find(p => p.type === type).value);
+  const year = get("year"), month = get("month"), start = month >= 4 ? year : year - 1;
+  const fy = `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+  return `https://webnodejs.investorgain.com/cloud/v2/report/data-read/331/1/${month}/${year}/${fy}/0/all`;
+}
+
+// Strips HTML tags and entities.
+function clean(value) {
+  const text = String(value ?? "").replace(/<[^>]+>/g, " ");
+  return new DOMParser().parseFromString(text, "text/html").body.textContent.trim().replace(/\s+/g, " ");
+}
+
+function number(value) {
+  const match = clean(value).replaceAll(",", "").match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+// First filled value whose field name contains one of the words.
+function pick(row, ...words) {
+  for (const word of words)
+    for (const [key, value] of Object.entries(row))
+      if (key.toLowerCase().includes(word) && value !== null && value !== "") return value;
+  return null;
+}
+
+// Largest list of records anywhere in the response.
+function findRows(data) {
+  if (data === null || typeof data !== "object") return [];
+  let best = Array.isArray(data) && data.every(x => x && typeof x === "object" && !Array.isArray(x)) ? data : [];
+  for (const child of Object.values(data)) {
+    const found = findRows(child);
+    if (found.length > best.length) best = found;
+  }
+  return best;
+}
+
+function parse(row) {
+  const price = number(pick(row, "price"));
+  let percent = number(pick(row, "gmp_percent"));
+  let gmp = number(Object.entries(row).find(([key]) => ["gmp", "~gmp"].includes(key.toLowerCase()))?.[1]);
+  if (gmp === null && percent !== null && price) gmp = Math.round(price * percent / 100 * 2) / 2;
+  if (percent === null && gmp !== null && price) percent = Math.round(gmp / price * 10000) / 100;
+  return {
+    name: clean(pick(row, "~ipo_name", "name", "ipo")), price, gmp, gmp_percent: percent,
+    est_listing: price && gmp !== null ? price + gmp : null,
+    open: clean(pick(row, "open")), close: clean(pick(row, "close")), listing: clean(pick(row, "listing")),
+  };
+}
+
+async function refresh() {
+  $("refresh").disabled = true;
+  $("refresh").textContent = "Refreshing…";
+  try {
+    const res = await fetch(apiUrl(), { cache: "no-store" });
+    if (!res.ok) throw new Error(`InvestorGain returned error ${res.status}.`);
+    const rows = findRows(await res.json()).map(parse);
+    if (!rows.length) throw new Error("No rows found. InvestorGain may have changed its API.");
+    $("rows").replaceChildren(...rows.map(row => {
+      const tr = document.createElement("tr");
+      for (const [key, numeric] of COLUMNS) {
+        const td = tr.insertCell();
+        td.textContent = row[key] ?? "-";
+        if (numeric) td.className = "n";
+      }
+      return tr;
+    }));
+    fetched = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "medium" });
+    $("status").className = "";
+    $("status").textContent = `${rows.length} IPOs. Fetched ${fetched}`;
+  } catch (e) {
+    $("status").className = "error";
+    $("status").textContent = (e instanceof TypeError ? "Could not reach InvestorGain. Check your connection and try again." : e.message)
+      + (fetched ? ` Showing data from ${fetched}.` : "");
+  }
+  $("refresh").disabled = false;
+  $("refresh").textContent = "Refresh";
+}
+
+$("refresh").onclick = refresh;
+refresh();
+</script>
+</body>
+</html>
