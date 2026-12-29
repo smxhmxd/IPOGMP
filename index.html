@@ -5,14 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IPO GMP</title>
 <style>
-  body { font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: #1d2733; background: #fff; max-width: 960px; margin: 32px auto; padding: 0 16px; }
+  body { font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: #1d2733; background: #fff; max-width: 1080px; margin: 32px auto; padding: 0 16px; }
   h1 { font-size: 24px; margin: 0 0 4px; }
   p { margin: 0 0 16px; color: #566270; }
-  .bar { display: flex; gap: 8px; margin-bottom: 16px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  input, select { font: inherit; padding: 7px 10px; border: 1px solid #7d8995; border-radius: 5px; background: #fff; color: inherit; }
+  input { flex: 0 1 260px; min-width: 0; }
   button { font: inherit; padding: 7px 16px; border: 1px solid #1f5fa8; border-radius: 5px; background: #1f5fa8; color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   .wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
   th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #dfe4ea; white-space: nowrap; }
   th { background: #f1f4f7; }
   .n { text-align: right; }
@@ -22,8 +24,17 @@
   [aria-sort=ascending] button::after { content: "▲"; color: #1f5fa8; }
   [aria-sort=descending] button::after { content: "▼"; color: #1f5fa8; }
   th button:hover { color: #1f5fa8; }
-  button:focus-visible { outline: 2px solid #1f5fa8; outline-offset: 3px; }
+  :focus-visible { outline: 2px solid #1f5fa8; outline-offset: 3px; }
+  tbody tr { background: #fff; }
   tbody tr:hover { background: #f7f9fb; }
+  th:first-child, td:first-child { position: sticky; left: 0; }
+  td:first-child { background: inherit; }
+  .open { color: #17703a; font-weight: 600; }
+  @media (max-width: 640px) {
+    input { flex: 1 1 100%; }
+    td:first-child { white-space: normal; min-width: 116px; }
+    th:first-child, td:first-child { border-right: 1px solid #dfe4ea; }
+  }
   .error { color: #b3261e; }
 </style>
 </head>
@@ -31,6 +42,13 @@
 <h1>IPO Grey Market Premium</h1>
 <p id="status" role="status">Loading…</p>
 <div class="bar">
+  <input id="search" type="search" placeholder="Search IPO name" aria-label="Search IPO name">
+  <select id="status-filter" aria-label="Status">
+    <option value="">Any status</option><option>Upcoming</option><option>Open</option><option>Closed</option><option>Listed</option>
+  </select>
+  <select id="type-filter" aria-label="Type">
+    <option value="">Mainboard and SME</option><option>Mainboard</option><option>SME</option>
+  </select>
   <button id="refresh">Refresh</button>
 </div>
 <div class="wrap">
@@ -41,6 +59,8 @@
     <th class="n" data-key="gmp"><button type="button">GMP (₹)</button></th>
     <th class="n" data-key="gmp_percent"><button type="button">GMP %</button></th>
     <th class="n" data-key="est_listing"><button type="button">Est. listing (₹)</button></th>
+    <th data-key="status"><button type="button">Status</button></th>
+    <th data-key="type"><button type="button">Type</button></th>
     <th data-key="open"><button type="button">Open</button></th>
     <th data-key="close"><button type="button">Close</button></th>
     <th data-key="listing"><button type="button">Listing</button></th>
@@ -51,9 +71,9 @@
 <p style="margin-top:16px">Source: InvestorGain. GMP is unofficial. Rupee values may be worked out from the percentage and rounded to ₹0.50.</p>
 <script>
 const $ = id => document.getElementById(id);
-const COLUMNS = [["name"], ["price", 1], ["gmp", 1], ["gmp_percent", 1], ["est_listing", 1], ["open"], ["close"], ["listing"]];
+const COLUMNS = [["name"], ["price", 1], ["gmp", 1], ["gmp_percent", 1], ["est_listing", 1], ["status"], ["type"], ["open"], ["close"], ["listing"]];
 const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
-let fetched = "", rows = [], sortKey = null, direction = 1;
+let fetched = "", failure = "", rows = [], sortKey = null, direction = 1;
 
 // The report address needs the current month, year and Indian financial year (IST).
 function apiUrl() {
@@ -94,6 +114,20 @@ function findRows(data) {
   return best;
 }
 
+// InvestorGain's codes: O open, C closed, LP and LN listed above or below the issue price.
+function statusOf(row) {
+  const code = clean(pick(row, "ipo_status"));
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  if (clean(pick(row, "srt_open")) > today) return "Upcoming";
+  if (code.startsWith("L")) return "Listed";
+  return { U: "Upcoming", O: "Open", C: "Closed" }[code] ?? code;
+}
+
+function typeOf(row) {
+  const category = clean(pick(row, "ipo_category"));
+  return category === "IPO" ? "Mainboard" : category;
+}
+
 function parse(row) {
   const price = number(pick(row, "price"));
   let percent = number(pick(row, "gmp_percent"));
@@ -101,7 +135,7 @@ function parse(row) {
   if (gmp === null && percent !== null && price) gmp = Math.round(price * percent / 100 * 2) / 2;
   if (percent === null && gmp !== null && price) percent = Math.round(gmp / price * 10000) / 100;
   return {
-    name: clean(pick(row, "~ipo_name", "name", "ipo")), price, gmp, gmp_percent: percent,
+    name: clean(pick(row, "~ipo_name", "name", "ipo")), status: statusOf(row), type: typeOf(row), price, gmp, gmp_percent: percent,
     est_listing: price && gmp !== null ? price + gmp : null,
     open: clean(pick(row, "open")), close: clean(pick(row, "close")), listing: clean(pick(row, "listing")),
     // Dates are shown without a year, so sorting uses InvestorGain's full dates.
@@ -116,16 +150,34 @@ function compare(a, b) {
   return direction * (typeof x === "number" ? x - y : collator.compare(x, y));
 }
 
+function matches(row) {
+  const words = $("search").value.toLowerCase().split(/\s+/);
+  return words.every(word => row.name.toLowerCase().includes(word))
+    && ["", row.status].includes($("status-filter").value)
+    && ["", row.type].includes($("type-filter").value);
+}
+
 function draw() {
-  $("rows").replaceChildren(...(sortKey ? [...rows].sort(compare) : rows).map(row => {
+  const shown = rows.filter(matches);
+  if (sortKey) shown.sort(compare);
+  $("rows").replaceChildren(...shown.map(row => {
     const tr = document.createElement("tr");
     for (const [key, numeric] of COLUMNS) {
       const td = tr.insertCell();
-      td.textContent = row[key] ?? "-";
+      td.textContent = row[key] === "" ? "-" : row[key] ?? "-";
       if (numeric) td.className = "n";
+      if (key === "status" && row[key] === "Open") td.className = "open";
     }
     return tr;
   }));
+  if (rows.length && !shown.length) {
+    const td = $("rows").insertRow().insertCell();
+    td.colSpan = COLUMNS.length;
+    td.textContent = "No IPOs match.";
+  }
+  const count = shown.length === rows.length ? rows.length : `${shown.length} of ${rows.length}`;
+  $("status").className = failure ? "error" : "";
+  $("status").textContent = failure ? failure + (fetched ? ` Showing data from ${fetched}.` : "") : `${count} IPOs. Fetched ${fetched}`;
   for (const th of document.querySelectorAll("th[data-key]")) {
     if (th.dataset.key === sortKey) th.setAttribute("aria-sort", direction === 1 ? "ascending" : "descending");
     else th.removeAttribute("aria-sort");
@@ -141,15 +193,12 @@ async function refresh() {
     const latest = findRows(await res.json()).map(parse);
     if (!latest.length) throw new Error("No rows found. InvestorGain may have changed its API.");
     rows = latest;
-    draw();
+    failure = "";
     fetched = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "medium" });
-    $("status").className = "";
-    $("status").textContent = `${rows.length} IPOs. Fetched ${fetched}`;
   } catch (e) {
-    $("status").className = "error";
-    $("status").textContent = (e instanceof TypeError ? "Could not reach InvestorGain. Check your connection and try again." : e.message)
-      + (fetched ? ` Showing data from ${fetched}.` : "");
+    failure = e instanceof TypeError ? "Could not reach InvestorGain. Check your connection and try again." : e.message;
   }
+  draw();
   $("refresh").disabled = false;
   $("refresh").textContent = "Refresh";
 }
@@ -161,6 +210,7 @@ for (const th of document.querySelectorAll("th[data-key]")) {
     draw();
   };
 }
+for (const id of ["search", "status-filter", "type-filter"]) $(id).oninput = () => { if (rows.length) draw(); };
 $("refresh").onclick = refresh;
 refresh();
 </script>
